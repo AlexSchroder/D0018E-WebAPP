@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+  <a class="btn btn-link px-0" href="/products">&larr; Back</a>
+
+  <h1>{{ product.name }}</h1>
+  <div class="text-muted mb-3">{{ product.category or "Uncategorized" }}</div>
+
+  <div class="card">
+    <div class="card-body">
+      <p>{{ product.description or "No description yet." }}</p>
+      <div class="d-flex justify-content-between">
+        <strong>Price</strong>
+        <span>{{ "%.2f"|format(product.price) }} SEK</span>
+      </div>
+      <div class="d-flex justify-content-between">
+        <strong>Stock</strong>
+        <span>{{ product.stock }}</span>
+      </div>
+    </div>
+  </div>
+{% endblock %}
