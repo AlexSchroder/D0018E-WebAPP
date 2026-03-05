@@ -10,7 +10,13 @@ def create_app():
 
     app = Flask(__name__, template_folder="../templates", static_folder="../static")
     app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-secret")
-    app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL")
+    
+
+    # Om DATABASE_URL finns (AWS), använd den. 
+    # Annars, använd din lokala MySQL-adress.
+    local_db = "mysql+pymysql://root:Password@localhost/gymshop"
+    app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", local_db)
+    
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
     db.init_app(app)

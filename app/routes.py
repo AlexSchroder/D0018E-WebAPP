@@ -4,7 +4,7 @@ from functools import wraps
 from decimal import Decimal, InvalidOperation
 from flask import request
 from . import db
-from .models import Product, User, Order, OrderItem
+from .models import Product, User, Order, OrderItem, Review
 from .seed import seed_products
 from flask import session, flash
 
@@ -406,43 +406,51 @@ def checkout():
         flash('Your cart is empty!', 'warning')
         return redirect('/products')
 
-    #Create an empty Order first
-    # We do this so we can attach the OrderItems to it
+    #Create an empty Order 
     new_order = Order(user_id=user_id, total_price=0)
     db.session.add(new_order)
-    db.session.flush() #This assigns an ID to new_order without saving it yet
+    db.session.flush() #Assigns an ID to new_order without saving it yet
 
     grand_total = 0
 
-    #Looping through the cart and process each item
-    for str_product_id, quantity in cart.items():
-        product = Product.query.get(int(str_product_id))
+    try:
+        # Looping through the cart and process each item
+        for str_product_id, quantity in cart.items():
+            
+            #Fetch product and lock the row in MySQL
+            product = Product.query.filter_by(id=int(str_product_id)).with_for_update().first()
 
-        #Reduce the stock and make sure to prevent ooverselling
-        if product.stock < quantity:
-            db.session.rollback() # Cancel the entire transaction!
-            flash(f'Sorry, we only have {product.stock} of {product.name} left in stock.', 'danger')
-            return redirect('/cart')
-        
-        #Deduct the stock
-        product.stock -= quantity
+            # Reduce the stock and make sure to prevent overselling
+            if product.stock < quantity:
+                db.session.rollback() # Cancel the entire transaction and release the lock!
+                flash(f'Sorry, we only have {product.stock} of {product.name} left in stock.', 'danger')
+                return redirect('/cart')
+            
+            #Deduct the stock
+            product.stock -= quantity
 
-        #Calculate price and add to grand total
-        subtotal = product.price * quantity
-        grand_total += subtotal
+            #Calculate price and add to grand total
+            subtotal = product.price * quantity
+            grand_total += subtotal
 
-        #Create the OrderItem to link the Product to the Order 
-        order_item = OrderItem(
-            order_id=new_order.id,
-            product_id=product.id,
-            quantity=quantity,
-            price_at_purchase=product.price #Save the price as it is in the current moment
-        )
-        db.session.add(order_item)
+            #Create the OrderItem to link the Product to the Order 
+            order_item = OrderItem(
+                order_id=new_order.id,
+                product_id=product.id,
+                quantity=quantity,
+                price_at_purchase=product.price 
+            )
+            db.session.add(order_item)
 
-    #Take the order total and commit to the database
-    new_order.total_price = grand_total
-    db.session.commit() # ALL changes (order, items, stock reduction) are saved here
+        #Take the order total and commit to the database
+        new_order.total_price = grand_total
+        db.session.commit() # ALL changes are saved here, and the LOCK IS RELEASED
+
+    except Exception as e:
+        #If anything crashes, undo everything and release locks
+        db.session.rollback()
+        flash('An error occurred while processing your order. Please try again.', 'danger')
+        return redirect('/cart')
 
     #Clearing the cart from the session since they bought the items
     session.pop('cart', None)
@@ -480,3 +488,68 @@ def all_orders():
     
     # Then we pass admin_view=True so the template can show some extra info 
     return render_template('orders.html', orders=orders, admin_view=True)
+
+# ---------- Review ----------
+@bp.post("/products/<int:product_id>/review")
+def add_review(product_id: int):
+    #Check if the user is logged in
+    user_id = session.get("user_id")
+    if not user_id:
+        flash("You must be logged in to leave a review.", "warning")
+        return redirect("/login")
+
+    #Get the product and the form data
+    product = Product.query.get_or_404(product_id)
+    rating_raw = request.form.get("rating")
+    comment = request.form.get("comment", "").strip()
+
+    has_purchased = OrderItem.query.join(Order).filter(
+        Order.user_id == user_id,
+        OrderItem.product_id == product_id
+    ).first()
+
+    if not has_purchased:
+        flash("You can only review products that you have actually purchased!", "danger")
+        return redirect(f"/products/{product_id}")
+
+    #Validate the rating (must be between 1 and 5)
+    try:
+        rating = int(rating_raw)
+        if rating < 1 or rating > 5:
+            raise ValueError
+    except (ValueError, TypeError):
+        flash("Invalid rating. Please select 1 to 5 stars.", "danger")
+        return redirect(f"/products/{product_id}")
+
+    #Create and save the review
+    new_review = Review(
+        user_id=user_id, 
+        product_id=product.id, 
+        rating=rating, 
+        comment=comment
+    )
+    db.session.add(new_review)
+    db.session.commit()
+
+    flash("Thank you for your review!", "success")
+    return redirect(f"/products/{product_id}")
+
+@bp.post("/reviews/<int:review_id>/delete")
+def delete_review(review_id):
+    #Admins only
+    if session.get("role") != "admin":
+        flash("Unauthorized access. Admins only.", "danger")
+        return redirect("/")
+
+    #Find the review in the database
+    review = Review.query.get_or_404(review_id)
+    
+    #Save the product_id so we know where to redirect the admin afterwards
+    product_id = review.product_id
+
+    #Simply delete it and commit to the database
+    db.session.delete(review)
+    db.session.commit()
+
+    flash("Review deleted successfully.", "success")
+    return redirect(f"/products/{product_id}")
